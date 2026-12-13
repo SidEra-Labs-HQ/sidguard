@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Tests
+        run: cargo test
+      - name: Clippy
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo clippy -- -D warnings
+
+  postgres:
+    # Runs a real agent-style script through the Postgres draft proxy and checks
+    # that discard leaves the database untouched and apply commits everything.
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: secret
+          POSTGRES_DB: shop
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install "psycopg[binary]" pg8000
+      - run: cargo build
+      - name: Draft, discard, apply
+        run: python tests/e2e_postgres.py target/debug/sidguard
+        env:
+          PG_URL: postgres://postgres:secret@127.0.0.1:5432/shop
