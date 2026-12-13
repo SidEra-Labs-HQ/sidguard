@@ -107,7 +107,7 @@ impl Session {
         getrandom::getrandom(&mut rnd).ok();
         let id = format!(
             "{}-{}",
-            chrono::Local::now().format("%Y%m%d-%H%M%S"),
+            chrono::Local::now().format("%Y%m%d-%H%M%S%3f"),
             hex::encode(rnd)
         );
         let dir = store.join("sessions").join(&id);

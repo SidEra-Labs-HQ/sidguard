@@ -172,12 +172,14 @@ def run(work, then):
     env = dict(os.environ, SG=SG, RESULTS=str(results))
     for k in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"):
         env.pop(k, None)
+    sessions = work / ".sidguard" / "sessions"
+    before = set(sessions.iterdir()) if sessions.exists() else set()
     p = subprocess.run([SG, "run", "--then", then, "--", sys.executable, "agent.py"], cwd=work, env=env, capture_output=True, text=True, timeout=300)
     if p.returncode != 0:
         print(p.stdout, p.stderr)
     check(f"{then}: run exits 0", p.returncode == 0, p.stderr[-500:])
     res = json.loads(results.read_text())
-    sid = sorted((work / ".sidguard" / "sessions").iterdir())[-1]
+    (sid,) = set(sessions.iterdir()) - before
     review = json.loads((sid / "review.json").read_text())
     held = json.loads((sid / "held.json").read_text())
     return res, review, held, sid
