@@ -220,7 +220,7 @@ This is an early version, so it's worth knowing exactly what it does and doesn't
 - **Files are recorded, not held.** The agent sees its own edits right away, and discard puts files back. Changes to `.git` (commits) are listed but not undone. Gitignored folders such as `node_modules` aren't watched, apart from `.env` files at the root.
 - **What's covered depends on the route.** SidGuard sees what goes through its proxies, the files in the project, and tool calls from agents with hooks. A service is covered only if the agent reads its address from the variable you name. The network proxy only covers programs that honour `HTTP_PROXY` and `HTTPS_PROXY`. For HTTPS it sees the host name, not the request. SidGuard is a seatbelt for agents you run, not a sandbox against hostile code. Pair it with a sandbox if you need that.
 - **Held calls are sent later, as they were.** A held call is sent on apply with its original headers and body. Anything time-limited in it (a signature, a one-time token) may have expired by then. The agent never sees the real reply to a held call.
-- **Spending is an estimate.** It is counted from the token figures providers return, at list prices. Streamed OpenAI chat calls only report usage if the client asks for it (`stream_options.include_usage`).
+- **Spending is an estimate.** It is counted from the token figures providers return, at list prices. The limit is checked before each call, so calls already running when it's reached still finish. Streamed OpenAI chat calls only report usage if the client asks for it (`stream_options.include_usage`).
 - **SQL rules work on Postgres only.** SQLite drafts are plain files, so there is nothing to check statements against. Their changes still show in the review.
 
 ## Roadmap

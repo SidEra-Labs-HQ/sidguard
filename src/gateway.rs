@@ -387,7 +387,8 @@ fn forward(
             }
         }
     }
-    let _ = c.shutdown(Shutdown::Write);
+    // Count the cost before the client sees the reply end (the connection closing), so its
+    // next call is checked against an up-to-date total.
     match meter {
         Some(mut m) => {
             m.finish();
@@ -399,6 +400,7 @@ fn forward(
             serde_json::json!({ "service": service }),
         ),
     }
+    let _ = c.shutdown(Shutdown::Write);
 }
 
 fn account(sh: &Shared, m: &Meter, text: &str, status: u16, service: &str) {
