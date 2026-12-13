@@ -24,6 +24,9 @@ pub fn report(root: &Path, r: &Review) -> String {
     for db in &r.databases {
         let _ = writeln!(o, "\n{}", db_pane(db));
     }
+    if r.has_outside() {
+        let _ = writeln!(o, "\n{}", outside_pane(r));
+    }
     if !r.commits.is_empty() {
         let _ = writeln!(
             o,
@@ -60,6 +63,16 @@ pub fn overview(r: &Review) -> String {
     if r.tool_calls > 0 {
         let _ = writeln!(o, "Tool calls {}", r.tool_calls);
     }
+    if let Some(sp) = r.spend.as_ref().filter(|s| s.calls + s.refused_calls > 0) {
+        let _ = writeln!(o, "AI spend   {}", sp.line());
+    }
+    if !r.refused.is_empty() {
+        let _ = writeln!(
+            o,
+            "Refused    {} (see Outside calls and rules)",
+            r.refused.len()
+        );
+    }
     let _ = writeln!(o, "\nThis session would change:\n");
     for h in r.headline() {
         let _ = writeln!(o, "  • {h}");
@@ -75,8 +88,74 @@ pub fn overview(r: &Review) -> String {
     }
     let _ = writeln!(
         o,
-        "\nApply keeps everything. Discard puts files back and drops the database drafts."
+        "\nApply keeps everything{}. Discard puts files back and drops the database drafts{}.",
+        if r.held_count() > 0 {
+            " and sends the held calls"
+        } else {
+            ""
+        },
+        if r.held_count() > 0 {
+            " and held calls"
+        } else {
+            ""
+        },
     );
+    o
+}
+
+pub fn outside_pane(r: &Review) -> String {
+    let mut o = String::new();
+    let _ = writeln!(o, "Outside calls and rules");
+    if !r.held.is_empty() {
+        let _ = writeln!(o, "\n  Held calls (sent in this order if you apply):");
+        for h in &r.held {
+            let _ = writeln!(
+                o,
+                "    {}. [{}] {} {}  ({})",
+                h.n, h.service, h.method, h.url, h.status
+            );
+            if !h.summary.is_empty() {
+                let _ = writeln!(o, "         {}", h.summary);
+            }
+        }
+    }
+    if !r.refused.is_empty() {
+        let _ = writeln!(o, "\n  Refused:");
+        for x in &r.refused {
+            let _ = writeln!(o, "    ✗ {}", x.strip_prefix("refused ").unwrap_or(x));
+        }
+    }
+    if let Some(sp) = r.spend.as_ref().filter(|s| s.calls + s.refused_calls > 0) {
+        let _ = writeln!(o, "\n  AI spend: {}", sp.line());
+        for (m, x) in &sp.by_model {
+            let _ = writeln!(
+                o,
+                "    {:<24} {:>4} call{} {:>10} in {:>8} out  {}",
+                m,
+                x.calls,
+                if x.calls == 1 { " " } else { "s" },
+                crate::spend::thousands(x.usage.input + x.usage.cache_read + x.usage.cache_write),
+                crate::spend::thousands(x.usage.output),
+                crate::spend::usd(x.usd)
+            );
+        }
+        let _ = writeln!(o, "    (estimated at list prices; cache reads included)");
+    }
+    if !r.hosts.is_empty() {
+        let _ = writeln!(o, "\n  Hosts contacted:");
+        for (h, n, refused) in &r.hosts {
+            let extra = if *refused > 0 {
+                format!(", {refused} refused")
+            } else {
+                String::new()
+            };
+            let _ = writeln!(
+                o,
+                "    {h:<40} {n} connection{}{extra}",
+                if *n == 1 { "" } else { "s" }
+            );
+        }
+    }
     o
 }
 

@@ -20,7 +20,14 @@ jobs:
         run: cargo test
       - name: Clippy
         if: matrix.os == 'ubuntu-latest'
-        run: cargo clippy -- -D warnings
+        run: cargo clippy --all-targets -- -D warnings
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Outside calls, rules, spending limit and dashboard, end to end
+        run: |
+          cargo build
+          python tests/e2e_gateway.py ${{ matrix.os == 'windows-latest' && 'target/debug/sidguard.exe' || 'target/debug/sidguard' }}
 
   postgres:
     # Runs a real agent-style script through the Postgres draft proxy and checks

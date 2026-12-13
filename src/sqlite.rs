@@ -479,9 +479,7 @@ mod tests {
         // The real file is untouched until apply.
         assert!(diff(&d.base, &d.original).unwrap().is_empty());
         apply(&d, false).unwrap();
-        assert!(diff(&d.current().to_path_buf(), &d.original)
-            .unwrap()
-            .is_empty());
+        assert!(diff(d.current(), &d.original).unwrap().is_empty());
         std::fs::remove_dir_all(&root).ok();
     }
 

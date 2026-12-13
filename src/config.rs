@@ -1,4 +1,5 @@
-//! `sidguard.toml`: which databases to hold in a draft, and which files to watch.
+//! `sidguard.toml`: which databases to hold in a draft, which files to watch, which outside
+//! services to route through SidGuard, rules, and the spending limit.
 
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
@@ -13,6 +14,134 @@ pub struct Config {
     pub databases: Vec<Database>,
     #[serde(default)]
     pub files: Files,
+    #[serde(default, rename = "service")]
+    pub services: Vec<Service>,
+    #[serde(default, rename = "rule")]
+    pub rules: Vec<crate::policy::Rule>,
+    #[serde(default)]
+    pub budget: Budget,
+    #[serde(default)]
+    pub network: Network,
+    #[serde(default)]
+    pub dashboard: Dashboard,
+}
+
+/// An outside HTTP service (payments, email, an AI provider...) the agent reaches through a
+/// local SidGuard proxy, so its calls are recorded and can be held, refused or counted.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Service {
+    pub name: String,
+    /// The real base URL, e.g. https://api.stripe.com
+    pub url: String,
+    /// Environment variable the agent reads for the base URL, e.g. STRIPE_API_BASE.
+    pub env: String,
+    /// How to write the value of `env`. `{url}` is the proxy's address, e.g. "{url}/v1".
+    pub env_value: Option<String>,
+    /// Count tokens and spending for an AI provider: "anthropic" or "openai".
+    pub ai: Option<Ai>,
+    /// Which calls wait for the session to be applied when no rule decides: "none" (default),
+    /// "writes" (POST, PUT, PATCH, DELETE) or "all".
+    #[serde(default)]
+    pub hold: Hold,
+    /// What the agent gets back for a held call.
+    #[serde(default = "default_held_status")]
+    pub held_status: u16,
+    pub held_body: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Ai {
+    Anthropic,
+    Openai,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Hold {
+    #[default]
+    None,
+    Writes,
+    All,
+}
+
+fn default_held_status() -> u16 {
+    202
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Price {
+    /// US dollars per million tokens.
+    pub input: f64,
+    pub output: f64,
+    pub cache_write: Option<f64>,
+    pub cache_read: Option<f64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Budget {
+    /// Stop AI calls once the session has spent this many US dollars.
+    pub max_usd: Option<f64>,
+    /// Note on the timeline when this share of the limit is used.
+    #[serde(default = "default_warn")]
+    pub warn_at: f64,
+    /// Prices for models SidGuard doesn't know, keyed by model name (or its start).
+    #[serde(default)]
+    pub prices: std::collections::BTreeMap<String, Price>,
+}
+
+impl Default for Budget {
+    fn default() -> Self {
+        Budget {
+            max_usd: None,
+            warn_at: default_warn(),
+            prices: Default::default(),
+        }
+    }
+}
+
+fn default_warn() -> f64 {
+    0.8
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Network {
+    /// Set HTTP_PROXY / HTTPS_PROXY for the agent, so every host it contacts is recorded and
+    /// `host` rules apply. Only programs that honour those variables are covered.
+    #[serde(default)]
+    pub proxy: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Dashboard {
+    /// Serve the live dashboard while an agent runs.
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    /// Open it in the browser when the session starts.
+    #[serde(default)]
+    pub open: bool,
+    /// How long a question waits for an answer before it counts as "no".
+    #[serde(default = "default_ask_timeout")]
+    pub ask_timeout_secs: u64,
+}
+
+impl Default for Dashboard {
+    fn default() -> Self {
+        Dashboard {
+            enabled: true,
+            open: false,
+            ask_timeout_secs: default_ask_timeout(),
+        }
+    }
+}
+
+fn default_ask_timeout() -> u64 {
+    300
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -92,6 +221,25 @@ impl Config {
     }
 
     fn check(&self) -> Result<()> {
+        let mut names = std::collections::HashSet::new();
+        for s in &self.services {
+            if !names.insert(s.name.as_str()) {
+                bail!("service name `{}` is used twice in {FILE_NAME}", s.name);
+            }
+            let u = url::Url::parse(&s.url)
+                .with_context(|| format!("service `{}`: `url` is not a valid URL", s.name))?;
+            if !matches!(u.scheme(), "http" | "https") || u.host_str().is_none() {
+                bail!("service `{}`: `url` must be an http(s) address", s.name);
+            }
+        }
+        for r in &self.rules {
+            r.check()?;
+        }
+        if let Some(m) = self.budget.max_usd {
+            if m <= 0.0 {
+                bail!("budget.max_usd must be more than 0");
+            }
+        }
         let mut seen = std::collections::HashSet::new();
         for d in &self.databases {
             if !seen.insert(d.name.as_str()) {
@@ -146,4 +294,59 @@ pub const TEMPLATE: &str = r#"# SidGuard settings for this workspace. Docs: http
 watch = true                     # record file changes and restore them on discard
 always = [".env", ".env.local"]  # watched even if .gitignore skips them
 max_file_mb = 20
+
+# Outside services the agent calls. SidGuard points `env` at a local proxy, records every call,
+# and holds the ones you choose until you apply the session. Held calls are sent on apply.
+# [[service]]
+# name = "stripe"
+# url = "https://api.stripe.com"
+# env = "STRIPE_API_BASE"
+# hold = "writes"        # POST/PUT/PATCH/DELETE wait for apply ("none", "writes" or "all")
+
+# AI providers: calls through these count towards the spending limit below.
+# [[service]]
+# name = "anthropic"
+# url = "https://api.anthropic.com"
+# env = "ANTHROPIC_BASE_URL"
+# ai = "anthropic"
+
+# [[service]]
+# name = "openai"
+# url = "https://api.openai.com"
+# env = "OPENAI_BASE_URL"
+# env_value = "{url}/v1"
+# ai = "openai"
+
+[budget]
+# max_usd = 5.00         # AI calls are refused once the session has spent this much
+
+[network]
+proxy = false            # set HTTP(S)_PROXY so every host the agent contacts is recorded
+
+[dashboard]
+enabled = true           # live dashboard while the agent runs; answers "ask" rules
+open = false             # open it in the browser when the session starts
+ask_timeout_secs = 300   # unanswered questions count as "no"
+
+# Rules. The first rule that matches decides: allow, deny, ask, or hold (outside calls only).
+# `on` is what the rule looks at: sql, command, file, tool, http or host.
+# `match` is a pattern where * matches anything (case doesn't matter); `regex` also works.
+# Rules in ~/.sidguard/rules.toml (or the file in SIDGUARD_RULES) apply to every project.
+
+[[rule]]
+on = "sql"
+match = "drop database *"
+do = "deny"
+why = "Dropping a whole database needs a human."
+
+[[rule]]
+on = "command"
+match = "git push*--force*"
+do = "ask"
+
+# [[rule]]
+# on = "host"
+# match = "*.prod.example.com"
+# do = "deny"
+# why = "Agents never talk to production."
 "#;

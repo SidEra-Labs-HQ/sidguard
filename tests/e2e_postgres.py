@@ -21,8 +21,28 @@ SG = str(Path(sys.argv[1]).resolve())
 URL = os.environ["PG_URL"]
 
 AGENT = textwrap.dedent('''
-    import os, sqlite3, urllib.parse as up, psycopg, pg8000.dbapi
+    import json, os, sqlite3, urllib.parse as up, psycopg, pg8000.dbapi
     url = os.environ["DATABASE_URL"]
+    blocked = []                                         # a rule refuses TRUNCATE, either protocol
+    for kind, extra in (("extended", {}), ("simple", {"cursor_factory": psycopg.ClientCursor})):
+        with psycopg.connect(url, autocommit=True, **extra) as c:
+            try:
+                c.execute("TRUNCATE users")
+                blocked.append(kind + ": ran")
+            except psycopg.Error as e:
+                blocked.append(kind + ": " + str(e).splitlines()[0])
+            c.execute("SELECT 1")                        # and the connection still works
+    u = up.urlparse(url)
+    c = pg8000.dbapi.connect(user=u.username, password=up.unquote(u.password or ""), host=u.hostname, port=u.port, database=u.path[1:])
+    c.autocommit = True
+    try:                                                 # pg8000 always uses Parse/Bind/Execute
+        c.cursor().execute("TRUNCATE users WHERE %s = %s", (1, 1))
+        blocked.append("parse: ran")
+    except Exception as e:
+        blocked.append("parse: " + str(e))
+    c.cursor().execute("SELECT 1")
+    c.close()
+    open(os.environ["RESULTS"], "w").write(json.dumps(blocked))
     with psycopg.connect(url) as c:                      # the driver's own transaction
         c.execute("UPDATE users SET email = 'changed@x' WHERE id <= 5")
         c.execute("DELETE FROM orders WHERE total > 250")
@@ -99,12 +119,19 @@ def workspace() -> Path:
         kind = "sqlite"
         path = "data/app.db"
         env = "APP_DB"
+
+        [[rule]]
+        on = "sql"
+        match = "truncate *"
+        do = "deny"
+        why = "No truncating tables."
     '''))
     return ws
 
 
 def run(ws: Path, then: str):
-    r = subprocess.run([SG, "run", "--then", then, "--", sys.executable, "agent.py"], cwd=ws, capture_output=True, text=True, timeout=120)
+    env = dict(os.environ, RESULTS=str(ws.parent / (ws.name + "-results.json")))
+    r = subprocess.run([SG, "run", "--then", then, "--", sys.executable, "agent.py"], cwd=ws, env=env, capture_output=True, text=True, timeout=120)
     print(r.stdout, r.stderr, sep="\n")
     assert r.returncode == 0, f"sidguard run exited {r.returncode}"
     review = json.loads(subprocess.run([SG, "review", "--json"], cwd=ws, capture_output=True, text=True, check=True).stdout)
@@ -122,6 +149,9 @@ ws = workspace()
 before = state(ws)
 review = run(ws, "discard")
 check(state(ws) == before, "discard: Postgres, SQLite and files are exactly as before")
+blocked = json.loads((ws.parent / (ws.name + "-results.json")).read_text())
+check(len(blocked) == 3 and all("SidGuard refused this statement: No truncating tables." in b for b in blocked), f"rule refuses TRUNCATE over the simple and extended protocols ({blocked})")
+check(any("TRUNCATE" in r for r in review["refused"]), "refusals are listed in the review")
 shop = next(d for d in review["databases"] if d["name"] == "shop")
 stmts = [s["sql"] for s in shop["statements"]]
 check(not any(s.strip() == "DELETE FROM users" for s in stmts), "a delete the agent rolled back itself is not in the review")

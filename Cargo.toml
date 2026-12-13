@@ -1,9 +1,9 @@
 [package]
 name = "sidguard"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.80"
-description = "A control room for AI agents: hold their database changes in a draft, record what they did, and apply or discard it all at once."
+description = "A control room for AI agents: hold their database changes and outside calls in a draft, enforce rules and spending limits, and apply or discard it all at once."
 license = "MIT"
 repository = "https://github.com/SidEra-Labs-HQ/sidguard"
 homepage = "https://sidera-labs-hq.github.io/"
@@ -31,6 +31,7 @@ sha2 = "0.10"
 similar = "2"
 toml = "0.8"
 url = "2"
+ureq = { version = "2.10", default-features = false, features = ["tls"] }
 
 [profile.release]
 lto = true

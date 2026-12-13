@@ -105,6 +105,17 @@ pub struct Review {
     pub commits: Vec<String>,
     pub tool_calls: usize,
     pub notes: Vec<String>,
+    /// Outside calls held until apply (without their credentials).
+    #[serde(default)]
+    pub held: Vec<crate::gateway::HeldCall>,
+    /// Things rules refused or a human said no to.
+    #[serde(default)]
+    pub refused: Vec<String>,
+    #[serde(default)]
+    pub spend: Option<crate::spend::Spend>,
+    /// Hosts the agent contacted through the network proxy: (host, connections, refused).
+    #[serde(default)]
+    pub hosts: Vec<(String, u64, u64)>,
 }
 
 impl Review {
@@ -112,6 +123,21 @@ impl Review {
         self.files.is_empty()
             && self.databases.iter().all(|d| d.is_empty())
             && self.commits.is_empty()
+            && self.held_count() == 0
+    }
+
+    pub fn held_count(&self) -> usize {
+        self.held.iter().filter(|h| h.status == "held").count()
+    }
+
+    pub fn has_outside(&self) -> bool {
+        !self.held.is_empty()
+            || !self.refused.is_empty()
+            || !self.hosts.is_empty()
+            || self
+                .spend
+                .as_ref()
+                .is_some_and(|s| s.calls + s.refused_calls > 0)
     }
 
     /// One line per area, e.g. "files: 3 changed".
@@ -137,6 +163,14 @@ impl Review {
                 self.commits.len(),
                 if self.commits.len() == 1 { "" } else { "s" }
             ));
+        }
+        if !self.held.is_empty() {
+            let waiting = self.held_count();
+            out.push(if waiting > 0 {
+                format!("outside calls: {waiting} held, sent only if you apply")
+            } else {
+                format!("outside calls: {} held earlier", self.held.len())
+            });
         }
         if out.is_empty() {
             out.push("nothing changed".into());

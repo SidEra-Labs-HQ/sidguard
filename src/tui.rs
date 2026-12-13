@@ -52,6 +52,17 @@ fn items(s: &Session, r: &Review) -> Vec<Item> {
             detail: render::db_pane(db),
         });
     }
+    if r.has_outside() {
+        let n = r.held_count();
+        v.push(Item {
+            label: if n > 0 {
+                format!("Outside  {n} held")
+            } else {
+                "Outside calls".into()
+            },
+            detail: render::outside_pane(r),
+        });
+    }
     let ev = s.events();
     v.push(Item {
         label: format!("Timeline  {}", ev.len()),
@@ -83,6 +94,7 @@ fn styled(text: &str) -> Vec<Line<'static>> {
                 || l.starts_with("Files")
                 || l.starts_with("This session")
                 || l.starts_with("note:")
+                || l.starts_with("Outside")
             {
                 Style::default().add_modifier(Modifier::BOLD)
             } else {
@@ -119,6 +131,12 @@ fn compact(r: &Review) -> String {
     }
     if !r.commits.is_empty() {
         p.push(format!("{} commits", r.commits.len()));
+    }
+    if r.held_count() > 0 {
+        p.push(format!("{} held calls", r.held_count()));
+    }
+    if let Some(sp) = r.spend.as_ref().filter(|s| s.calls > 0) {
+        p.push(format!("AI {}", crate::spend::usd(sp.usd)));
     }
     if p.is_empty() {
         "nothing changed".into()

@@ -33,6 +33,7 @@ struct Shared {
     session: Session,
     name: String,
     params: Vec<Vec<u8>>,
+    policy: Arc<crate::policy::Policy>,
 }
 
 pub struct Proxy {
@@ -44,7 +45,11 @@ pub struct Proxy {
 }
 
 impl Proxy {
-    pub fn start(db: &Database, session: &Session) -> Result<Proxy> {
+    pub fn start(
+        db: &Database,
+        session: &Session,
+        policy: Arc<crate::policy::Policy>,
+    ) -> Result<Proxy> {
         let url = db.url.as_deref().expect("checked in config");
         let t = pgwire::parse_url(url)?;
         let mut conn = Conn::connect(&t)?;
@@ -61,6 +66,7 @@ impl Proxy {
             session: session.clone(),
             name: db.name.clone(),
             params,
+            policy,
         });
         let enc = |s: &str| url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
         let proxy_url = format!(
@@ -201,6 +207,10 @@ struct Client<'a> {
     batch: Vec<Msg>,
     /// This batch (already partly sent after a Flush) runs under the automatic savepoint.
     batch_wrapped: Option<bool>,
+    /// An error already came back for this batch (after a Flush), before its Sync.
+    batch_failed: bool,
+    /// Why a Parse in this batch was refused, to turn the server's error into ours.
+    refused_why: Option<String>,
     statements: HashMap<String, (String, Option<TxControl>)>,
     portals: HashMap<String, (String, Option<TxControl>)>,
     discarding: bool,
@@ -220,6 +230,8 @@ impl<'a> Client<'a> {
             in_tx: false,
             batch: vec![],
             batch_wrapped: None,
+            batch_failed: false,
+            refused_why: None,
             statements: HashMap::new(),
             portals: HashMap::new(),
             discarding: false,
@@ -350,6 +362,11 @@ impl<'a> Client<'a> {
                     if self.discarding {
                         continue;
                     }
+                    let body = if ty == b'P' {
+                        self.check_parse(body)
+                    } else {
+                        body
+                    };
                     if self.batch.is_empty() && self.batch_wrapped.is_none() && !self.take_turn() {
                         self.discarding = true;
                         continue;
@@ -393,11 +410,74 @@ impl<'a> Client<'a> {
         Ok(())
     }
 
+    /// Rules on SQL: the reason a statement is refused, if it is. May ask a human.
+    fn refused(&self, sql: &str) -> Option<String> {
+        use crate::policy::{Action, On};
+        let v = self.sh.policy.check(On::Sql, sql)?;
+        let refused = match v.action {
+            Action::Deny => true,
+            Action::Ask => !crate::policy::ask(
+                &self.sh.session,
+                On::Sql,
+                sql,
+                &v.why,
+                self.sh.policy.ask_timeout,
+            ),
+            _ => false,
+        };
+        if refused {
+            self.sh.session.record(
+                "deny",
+                format!(
+                    "{}: refused {}: {}",
+                    self.sh.name,
+                    crate::policy::short(sql),
+                    v.why
+                ),
+                serde_json::Value::Null,
+            );
+            Some(v.why)
+        } else {
+            None
+        }
+    }
+
+    /// A refused Parse is swapped for one the server rejects at once with our reason, so the
+    /// rest of the batch fails the normal way.
+    fn check_parse(&mut self, body: Vec<u8>) -> Vec<u8> {
+        let (name, rest) = pgwire::cstr(&body);
+        let (sql, _) = pgwire::cstr(rest);
+        match self.refused(&sql) {
+            None => body,
+            Some(why) => {
+                self.refused_why = Some(why.clone());
+                let ident: String = format!("SidGuard refused this: {why}")
+                    .replace('"', "'")
+                    .chars()
+                    .take(60)
+                    .collect();
+                let mut b = vec![];
+                pgwire::put_cstr(&mut b, &name);
+                pgwire::put_cstr(&mut b, &format!("SELECT * FROM \"{ident}\""));
+                b.extend_from_slice(&0u16.to_be_bytes());
+                b
+            }
+        }
+    }
+
     fn simple_query(&mut self, sql: String) -> std::io::Result<()> {
         let parts = pgwire::split(&sql);
         if parts.is_empty() {
             self.send(b'I', &[])?;
             return self.ready(b'T');
+        }
+        for part in &parts {
+            if let Some(why) = self.refused(part) {
+                let body =
+                    pgwire::error_body("42501", &format!("SidGuard refused this statement: {why}"));
+                self.send(b'E', &body)?;
+                return self.ready(b'T');
+            }
         }
         if parts.iter().all(|p| pgwire::tx_control(p).is_none()) {
             let pending: VecDeque<Pending> = parts
@@ -649,10 +729,12 @@ impl<'a> Client<'a> {
         let bytes: Vec<u8> = out.concat();
         self.be().s.write_all(&bytes)?;
         if !sync {
-            self.relay(pending, true)?;
+            let (_, failed) = self.relay(pending, true)?;
+            self.batch_failed |= failed;
             return Ok(());
         }
         let (status, failed) = self.relay(pending, false)?;
+        let failed = failed || std::mem::take(&mut self.batch_failed);
         let status = if self.batch_wrapped.take() == Some(true) {
             self.unwrap_auto(failed)?
         } else {
@@ -725,6 +807,14 @@ impl<'a> Client<'a> {
                 }
                 b'E' => {
                     failed = true;
+                    if let Some(why) = self.refused_why.take() {
+                        if pgwire::error_text(&body).contains("SidGuard refused this") {
+                            body = pgwire::error_body(
+                                "42501",
+                                &format!("SidGuard refused this statement: {why}"),
+                            );
+                        }
+                    }
                     if let Some(p) = pending.pop_front() {
                         if pgwire::is_write(&p.sql) {
                             self.record(&p.sql, "", Some(pgwire::error_text(&body)));

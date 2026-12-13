@@ -1,11 +1,16 @@
 mod config;
+mod dashboard;
 mod diff;
 mod files;
+mod gateway;
+mod http;
 mod ops;
 mod pg;
 mod pgwire;
+mod policy;
 mod render;
 mod session;
+mod spend;
 mod sqlite;
 mod tui;
 
@@ -70,6 +75,27 @@ enum Cmd {
         id: Option<String>,
         #[arg(long)]
         json: bool,
+    },
+    /// Open the dashboard: sessions, live timeline, AI spend, held calls and questions.
+    Dashboard {
+        #[arg(long, default_value_t = 0)]
+        port: u16,
+        /// Don't open the browser.
+        #[arg(long)]
+        no_open: bool,
+    },
+    /// Allow something a rule asked about (the only open question, or question N).
+    Allow { n: Option<u32> },
+    /// Refuse something a rule asked about.
+    Deny { n: Option<u32> },
+    /// List the rules in force here: this project's, then the shared ones.
+    Rules,
+    /// Check text against the rules, for other agents' hooks.
+    /// Exit code: 0 allow, 2 deny, 3 ask, 4 hold.
+    Check {
+        /// sql, command, file, tool, http or host
+        on: String,
+        text: String,
     },
     /// Record an agent hook event (reads JSON on stdin). Used by `init --claude`.
     #[command(hide = true)]
@@ -193,7 +219,118 @@ fn real_main(cli: Cli) -> Result<ExitCode> {
             hook();
             Ok(ExitCode::SUCCESS)
         }
+        Cmd::Dashboard { port, no_open } => {
+            let srv = dashboard::start(&root, port)?;
+            println!("SidGuard dashboard: {}", srv.url);
+            println!("Press Ctrl+C to stop.");
+            if !no_open {
+                dashboard::open_browser(&srv.url);
+            }
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(3600));
+            }
+        }
+        Cmd::Allow { n } => answer(&root, n, true),
+        Cmd::Deny { n } => answer(&root, n, false),
+        Cmd::Rules => {
+            let cfg = Config::load(&root)?;
+            let pol = policy::Policy::load(&root, &cfg.rules, cfg.dashboard.ask_timeout_secs)?;
+            let rules: Vec<_> = pol.rules().collect();
+            if rules.is_empty() {
+                println!(
+                    "No rules. Add [[rule]] entries to {} or {}.",
+                    config::FILE_NAME,
+                    policy::shared_rules_path()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_else(|| "~/.sidguard/rules.toml".into())
+                );
+            }
+            for (i, r) in rules.iter().enumerate() {
+                println!("{:>2}. {:<50} {}", i + 1, r.describe(), r.source);
+                if let Some(w) = &r.why {
+                    println!("    {w}");
+                }
+            }
+            for svc in &cfg.services {
+                if svc.hold != config::Hold::None {
+                    println!(
+                        "    service `{}` holds {} calls when no rule decides",
+                        svc.name,
+                        if svc.hold == config::Hold::All {
+                            "all"
+                        } else {
+                            "writing"
+                        }
+                    );
+                }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Check { on, text } => {
+            let on = policy::On::parse(&on)
+                .context("`on` must be sql, command, file, tool, http or host")?;
+            let cfg = Config::load(&root)?;
+            let pol = policy::Policy::load(&root, &cfg.rules, cfg.dashboard.ask_timeout_secs)?;
+            let v = pol.check(on, &text);
+            let (word, code) = match v.as_ref().map(|v| v.action) {
+                None | Some(policy::Action::Allow) => ("allow", 0),
+                Some(policy::Action::Deny) => ("deny", 2),
+                Some(policy::Action::Ask) => ("ask", 3),
+                Some(policy::Action::Hold) => ("hold", 4),
+            };
+            println!(
+                "{}",
+                serde_json::json!({ "decision": word, "why": v.map(|v| v.why) })
+            );
+            Ok(ExitCode::from(code))
+        }
     }
+}
+
+fn answer(root: &std::path::Path, n: Option<u32>, allow: bool) -> Result<ExitCode> {
+    let live: Vec<_> = session::list(root)?
+        .into_iter()
+        .filter(|m| m.status == Status::Running)
+        .filter_map(|m| Session::open(root, Some(&m.id)).ok())
+        .collect();
+    let open: Vec<(Session, policy::Question)> = live
+        .into_iter()
+        .flat_map(|(s, _)| {
+            policy::open_questions(&s)
+                .into_iter()
+                .map(move |q| (s.clone(), q))
+        })
+        .collect();
+    let pick = match n {
+        Some(n) => open.into_iter().find(|(_, q)| q.n == n),
+        None if open.len() == 1 => open.into_iter().next(),
+        None if open.is_empty() => None,
+        None => {
+            println!("Several questions are waiting. Answer one by number:");
+            for (_, q) in &open {
+                println!(
+                    "  {}. {}: {}  ({})",
+                    q.n,
+                    q.on.word(),
+                    policy::short(&q.text),
+                    q.why
+                );
+            }
+            return Ok(ExitCode::from(1));
+        }
+    };
+    let Some((s, q)) = pick else {
+        println!("No question is waiting.");
+        return Ok(ExitCode::from(1));
+    };
+    policy::answer(&s, q.n, allow)?;
+    println!(
+        "{} {}: {}",
+        if allow { "Allowed" } else { "Refused" },
+        q.on.word(),
+        policy::short(&q.text)
+    );
+    Ok(ExitCode::SUCCESS)
 }
 
 fn interactive() -> bool {
@@ -224,18 +361,24 @@ fn init(cwd: &std::path::Path, claude: bool) -> Result<ExitCode> {
             .context("settings must be a JSON object")?
             .entry("hooks")
             .or_insert(serde_json::json!({}));
-        let list = hooks
-            .as_object_mut()
-            .context("`hooks` must be an object")?
-            .entry("PostToolUse")
-            .or_insert(serde_json::json!([]));
-        let arr = list
-            .as_array_mut()
-            .context("`hooks.PostToolUse` must be a list")?;
-        if !arr.iter().any(|h| h.to_string().contains("sidguard hook")) {
-            arr.push(entry);
+        let mut added = false;
+        for event in ["PreToolUse", "PostToolUse"] {
+            let list = hooks
+                .as_object_mut()
+                .context("`hooks` must be an object")?
+                .entry(event)
+                .or_insert(serde_json::json!([]));
+            let arr = list
+                .as_array_mut()
+                .with_context(|| format!("`hooks.{event}` must be a list"))?;
+            if !arr.iter().any(|h| h.to_string().contains("sidguard hook")) {
+                arr.push(entry.clone());
+                added = true;
+            }
+        }
+        if added {
             std::fs::write(&f, serde_json::to_string_pretty(&v)? + "\n")?;
-            println!("Added a PostToolUse hook to {}: Claude Code's tool calls will show on the timeline.", f.display());
+            println!("Added SidGuard hooks to {}: rules are checked before each tool call, and calls show on the timeline.", f.display());
         } else {
             println!("Claude Code is already hooked up.");
         }
@@ -243,9 +386,45 @@ fn init(cwd: &std::path::Path, claude: bool) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// Rules on a tool call the agent is about to make: the strictest verdict for its command, the
+/// file it writes, and the tool's name.
+fn pre_tool_verdict(v: &serde_json::Value) -> Option<policy::Verdict> {
+    use policy::{Action, On};
+    let cwd = v["cwd"]
+        .as_str()
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::current_dir().ok())?;
+    let root = session::find_root(&cwd);
+    let cfg = Config::load(&root).ok()?;
+    let pol = policy::Policy::load(&root, &cfg.rules, cfg.dashboard.ask_timeout_secs).ok()?;
+    let tool = v["tool_name"].as_str().unwrap_or("");
+    let ti = &v["tool_input"];
+    let mut checks = vec![];
+    if let Some(c) = ti["command"].as_str() {
+        checks.push((On::Command, c.to_string()));
+    }
+    let writes = ["Write", "Edit", "MultiEdit", "NotebookEdit"];
+    if writes.contains(&tool) {
+        if let Some(f) = ti["file_path"].as_str().or(ti["notebook_path"].as_str()) {
+            let p = std::path::Path::new(f);
+            let rel = p.strip_prefix(&root).unwrap_or(p);
+            checks.push((On::File, rel.to_string_lossy().replace('\\', "/")));
+        }
+    }
+    checks.push((On::Tool, tool.to_string()));
+    let verdicts: Vec<_> = checks
+        .iter()
+        .filter_map(|(on, t)| pol.check(*on, t))
+        .collect();
+    verdicts
+        .iter()
+        .find(|v| v.action == Action::Deny)
+        .or_else(|| verdicts.iter().find(|v| v.action == Action::Ask))
+        .cloned()
+}
+
 fn hook() {
     // Never get in the agent's way: any problem here is silently ignored.
-    let Some(s) = Session::from_env() else { return };
     let mut input = String::new();
     if std::io::stdin()
         .take(4 << 20)
@@ -256,6 +435,39 @@ fn hook() {
     }
     let v: serde_json::Value = serde_json::from_str(&input).unwrap_or(serde_json::Value::Null);
     let tool = v["tool_name"].as_str().unwrap_or("tool");
+    if v["hook_event_name"] == "PreToolUse" {
+        if let Some(verdict) = pre_tool_verdict(&v) {
+            let decision = verdict.action.word();
+            println!(
+                "{}",
+                serde_json::json!({ "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": decision,
+                    "permissionDecisionReason": format!("SidGuard: {}", verdict.why),
+                }})
+            );
+            if let Some(s) = Session::from_env() {
+                let what = policy::short(
+                    v["tool_input"]["command"]
+                        .as_str()
+                        .or(v["tool_input"]["file_path"].as_str())
+                        .unwrap_or(tool),
+                );
+                let (kind, verb) = if decision == "deny" {
+                    ("deny", "refused")
+                } else {
+                    ("ask", "asked you about")
+                };
+                s.record(
+                    kind,
+                    format!("{verb} {tool}: {what} ({})", verdict.why),
+                    serde_json::Value::Null,
+                );
+            }
+        }
+        return;
+    }
+    let Some(s) = Session::from_env() else { return };
     let ti = &v["tool_input"];
     let detail = ti["command"]
         .as_str()
@@ -312,7 +524,13 @@ fn run(root: &std::path::Path, then: Option<Then>, command: Vec<String>) -> Resu
         bail!("already inside a SidGuard session; nested sessions aren't supported");
     }
     let cfg = Config::load(root)?;
+    let pol = std::sync::Arc::new(policy::Policy::load(
+        root,
+        &cfg.rules,
+        cfg.dashboard.ask_timeout_secs,
+    )?);
     let (s, mut meta) = Session::create(root, &command)?;
+    let _live = dashboard::heartbeat(&s);
     s.record(
         "start",
         format!("started `{}`", command.join(" ")),
@@ -330,7 +548,19 @@ fn run(root: &std::path::Path, then: Option<Then>, command: Vec<String>) -> Resu
     let mut envs = vec![];
     let mut drafts = vec![];
     let mut proxies = vec![];
+    let mut gate = None;
     let setup: Result<()> = (|| {
+        if !cfg.services.is_empty() || cfg.network.proxy {
+            let g = gateway::Gateway::start(
+                &s,
+                &cfg.services,
+                &cfg.budget,
+                cfg.network.proxy,
+                pol.clone(),
+            )?;
+            envs.extend(g.envs.iter().cloned());
+            gate = Some(g);
+        }
         for db in &cfg.databases {
             match db.kind {
                 Kind::Sqlite => {
@@ -342,7 +572,7 @@ fn run(root: &std::path::Path, then: Option<Then>, command: Vec<String>) -> Resu
                     drafts.push(d);
                 }
                 Kind::Postgres => {
-                    let p = pg::Proxy::start(db, &s)
+                    let p = pg::Proxy::start(db, &s, pol.clone())
                         .with_context(|| format!("setting up database `{}`", db.name))?;
                     if let Some(kv) = p.env_value(db) {
                         envs.push(kv);
@@ -368,6 +598,24 @@ fn run(root: &std::path::Path, then: Option<Then>, command: Vec<String>) -> Resu
         meta.id,
         names(&cfg)
     );
+    if let Some(g) = &gate {
+        eprintln!(
+            "sidguard: outside calls go through SidGuard: {}.",
+            g.described.join(", ")
+        );
+    }
+    if cfg.dashboard.enabled {
+        match dashboard::start(root, 0) {
+            Ok(srv) => {
+                eprintln!("sidguard: dashboard {}", srv.url);
+                let _ = std::fs::write(s.dir.join("dashboard.url"), &srv.url);
+                if cfg.dashboard.open {
+                    dashboard::open_browser(&srv.url);
+                }
+            }
+            Err(e) => eprintln!("sidguard: dashboard didn't start: {e:#}"),
+        }
+    }
     let status = spawn(&command, &envs, &s.dir);
     let code = status.as_ref().ok().and_then(|st| st.code());
     match &status {
@@ -388,6 +636,9 @@ fn run(root: &std::path::Path, then: Option<Then>, command: Vec<String>) -> Resu
 
     for (_, p) in proxies.iter_mut() {
         p.close_clients();
+    }
+    if let Some(g) = &gate {
+        g.stop();
     }
     meta.ended = Some(session::now());
     meta.exit_code = code;
@@ -410,6 +661,9 @@ fn run(root: &std::path::Path, then: Option<Then>, command: Vec<String>) -> Resu
         Some(Then::Keep) => tui::Decision::Later,
         None if review.is_empty() => {
             eprintln!("sidguard: nothing changed.");
+            if let Some(sp) = review.spend.as_ref().filter(|s| s.calls > 0) {
+                eprintln!("sidguard: AI spend {}.", sp.line());
+            }
             tui::Decision::Discard
         }
         None if interactive() => tui::review(&s, &review, false)?,

@@ -63,7 +63,23 @@ pub fn build(s: &Session, meta: &Meta, cfg: &Config, pg: Vec<DbDiff>) -> Result<
             r.commits = session::git_commits(&s.root, a, b);
         }
     }
-    r.tool_calls = s.events().iter().filter(|e| e.kind == "tool").count();
+    let events = s.events();
+    r.tool_calls = events.iter().filter(|e| e.kind == "tool").count();
+    r.refused = events
+        .iter()
+        .filter(|e| e.kind == "deny")
+        .map(|e| e.summary.clone())
+        .collect();
+    r.held = crate::gateway::load_held(s);
+    for h in r.held.iter_mut() {
+        h.headers.clear();
+        h.body_b64.clear();
+    }
+    r.spend = crate::gateway::load_spend(s);
+    r.hosts = crate::gateway::load_hosts(s)
+        .into_iter()
+        .map(|(h, st)| (h, st.connections, st.refused))
+        .collect();
     Ok(r)
 }
 
@@ -121,6 +137,10 @@ pub fn apply(s: &Session, meta: &mut Meta, force: bool) -> Result<Vec<String>> {
             }
         ));
     }
+    // Outside calls go last: they can't be taken back.
+    for line in crate::gateway::send_held(s)? {
+        done.push(format!("held call {line}"));
+    }
     meta.status = Status::Applied;
     s.save_meta(meta)?;
     s.record("note", "session applied", serde_json::Value::Null);
@@ -135,6 +155,15 @@ pub fn discard(s: &Session, meta: &mut Meta, review: &Review) -> Result<Vec<Stri
         if let Err(e) = sqlite::discard(&d) {
             problems.push(format!("{}: {e:#}", d.name));
         }
+    }
+    match crate::gateway::drop_held(s) {
+        Ok(0) => {}
+        Ok(n) => s.record(
+            "note",
+            format!("{n} held call{} dropped", if n == 1 { "" } else { "s" }),
+            serde_json::Value::Null,
+        ),
+        Err(e) => problems.push(format!("held calls: {e:#}")),
     }
     meta.status = Status::Discarded;
     s.save_meta(meta)?;

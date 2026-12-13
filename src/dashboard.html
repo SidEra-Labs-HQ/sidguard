@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SidGuard</title>
+<style>
+:root {
+  --bg: #f6f7f9; --panel: #ffffff; --line: #e3e6eb; --text: #141821; --muted: #5d6675;
+  --accent: #2563eb; --accent-soft: #e8efff; --good: #15803d; --bad: #c2410c; --warn: #b45309;
+  --warn-soft: #fff6e6; --code: #f3f5f8; --add: #e9f7ee; --del: #fdeeea;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0b0f17; --panel: #111725; --line: #222b3b; --text: #e6e9ef; --muted: #8b95a7;
+    --accent: #60a5fa; --accent-soft: #15233d; --good: #4ade80; --bad: #fb923c; --warn: #fbbf24;
+    --warn-soft: #2a2110; --code: #0d131f; --add: #0f2a1a; --del: #2d1710;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+header { display: flex; align-items: center; gap: 12px; padding: 12px 20px; border-bottom: 1px solid var(--line); background: var(--panel); position: sticky; top: 0; z-index: 2; }
+.brand { font-size: 17px; letter-spacing: -0.01em; }
+.brand b { font-weight: 600; } .brand span { font-weight: 300; color: var(--muted); }
+.shield { width: 22px; height: 22px; }
+header .hint { margin-left: auto; color: var(--muted); font-size: 12px; }
+main { display: grid; grid-template-columns: 300px 1fr; min-height: calc(100vh - 50px); }
+nav { border-right: 1px solid var(--line); padding: 12px; overflow-y: auto; max-height: calc(100vh - 50px); position: sticky; top: 50px; }
+nav h2, section h2 { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); margin: 4px 4px 10px; font-weight: 600; }
+.sess { display: block; width: 100%; text-align: left; border: 1px solid transparent; background: none; color: inherit; padding: 8px 10px; border-radius: 8px; cursor: pointer; font: inherit; margin-bottom: 2px; }
+.sess:hover { background: var(--accent-soft); }
+.sess.on { background: var(--accent-soft); border-color: var(--accent); }
+.sess .cmd { font-family: ui-monospace, "Cascadia Code", Menlo, monospace; font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sess .sub { font-size: 12px; color: var(--muted); display: flex; gap: 6px; align-items: center; white-space: nowrap; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--good); display: inline-block; box-shadow: 0 0 0 3px color-mix(in srgb, var(--good) 25%, transparent); }
+.badge { white-space: nowrap; margin-left: auto; font-size: 11px; padding: 1px 7px; border-radius: 99px; background: var(--warn-soft); color: var(--warn); font-weight: 600; }
+.content { padding: 20px 24px 60px; max-width: 1100px; }
+.top { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px 16px; margin-bottom: 16px; }
+.top h1 { font-size: 20px; margin: 0; font-weight: 600; font-family: ui-monospace, "Cascadia Code", Menlo, monospace; }
+.status { font-size: 13px; color: var(--muted); }
+.actions { margin-left: auto; display: flex; gap: 8px; }
+button.act { font: inherit; font-weight: 600; padding: 7px 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--text); cursor: pointer; }
+button.act.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.act.danger { color: var(--bad); }
+button.act:hover { filter: brightness(1.08); }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-bottom: 18px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; }
+.card .k { font-size: 12px; color: var(--muted); }
+.card .v { font-size: 22px; font-weight: 600; margin-top: 2px; }
+.meter { height: 6px; border-radius: 99px; background: var(--line); margin-top: 10px; overflow: hidden; }
+.meter i { display: block; height: 100%; background: var(--accent); }
+.meter i.hot { background: var(--bad); }
+section { margin-bottom: 22px; }
+.q { border: 1px solid var(--warn); background: var(--warn-soft); border-radius: 12px; padding: 14px 16px; margin-bottom: 10px; display: grid; grid-template-columns: 1fr auto; gap: 8px 16px; align-items: center; }
+.q .what { font-family: ui-monospace, "Cascadia Code", Menlo, monospace; font-size: 13px; word-break: break-word; }
+.q .why { color: var(--muted); font-size: 13px; }
+.q .left { font-size: 12px; color: var(--warn); }
+.q .btns { display: flex; gap: 8px; grid-row: span 3; }
+table { width: 100%; border-collapse: collapse; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+td, th { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--line); vertical-align: top; font-size: 13px; }
+th { color: var(--muted); font-weight: 600; font-size: 12px; }
+tr:last-child td { border-bottom: 0; }
+.mono { font-family: ui-monospace, "Cascadia Code", Menlo, monospace; font-size: 12.5px; word-break: break-all; }
+.tabs { display: flex; gap: 4px; flex-wrap: wrap; border-bottom: 1px solid var(--line); margin-bottom: 0; }
+.tab { font: inherit; border: 0; background: none; color: var(--muted); padding: 8px 12px; cursor: pointer; border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.tab.on { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
+pre { margin: 0; background: var(--code); border: 1px solid var(--line); border-top: 0; border-radius: 0 0 12px 12px; padding: 14px 16px; overflow: auto; max-height: 70vh; font: 12.5px/1.55 ui-monospace, "Cascadia Code", Menlo, monospace; }
+pre .a { background: var(--add); color: var(--good); display: block; }
+pre .d { background: var(--del); color: var(--bad); display: block; }
+pre .h { color: var(--accent); display: block; }
+pre .t { font-weight: 700; display: block; }
+.ev { display: grid; grid-template-columns: 70px 54px 1fr; gap: 10px; padding: 3px 0; }
+.ev .kind { font-weight: 600; text-transform: uppercase; font-size: 11px; padding-top: 2px; }
+.k-deny { color: var(--bad); } .k-hold, .k-ask { color: var(--warn); } .k-ai { color: var(--accent); } .k-sql, .k-file, .k-http, .k-net { color: var(--good); }
+.empty { color: var(--muted); padding: 30px; text-align: center; }
+#toast { position: fixed; bottom: 18px; right: 18px; background: var(--text); color: var(--bg); padding: 10px 14px; border-radius: 10px; opacity: 0; transition: opacity .2s; pointer-events: none; }
+#toast.show { opacity: 1; }
+@media (max-width: 760px) { main { grid-template-columns: 1fr; } nav { position: static; max-height: none; border-right: 0; border-bottom: 1px solid var(--line); } }
+</style>
+</head>
+<body>
+<header>
+  <svg class="shield" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 2.5 4 5.6v6.1c0 4.6 3.3 8.6 8 9.8 4.7-1.2 8-5.2 8-9.8V5.6L12 2.5Z" fill="var(--accent)" opacity=".18"/><path d="M12 2.5 4 5.6v6.1c0 4.6 3.3 8.6 8 9.8 4.7-1.2 8-5.2 8-9.8V5.6L12 2.5Z" stroke="var(--accent)" stroke-width="1.6" stroke-linejoin="round"/><path d="m8.5 12.2 2.4 2.4 4.6-5" stroke="var(--accent)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+  <div class="brand"><b>Sid</b><span>Guard</span></div>
+  <div class="hint">Local only · updates every 1.5 s</div>
+</header>
+<main>
+  <nav><h2>Sessions</h2><div id="list"></div></nav>
+  <div class="content" id="detail"><div class="empty">Loading…</div></div>
+</main>
+<div id="toast"></div>
+<script>
+const token = new URLSearchParams(location.search).get("t");
+let chosen = null, tab = "Timeline", last = "";
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const usd = (x) => (x > 0 && x < 0.01 ? "$" + x.toFixed(4) : "$" + (x || 0).toFixed(2));
+const time = (t) => (t || "").slice(11, 19);
+
+function toast(msg) { const t = $("#toast"); t.textContent = msg; t.classList.add("show"); setTimeout(() => t.classList.remove("show"), 2600); }
+
+async function post(path, params) {
+  const q = new URLSearchParams({ t: token, ...params });
+  const r = await fetch(path + "?" + q, { method: "POST", headers: { "X-SidGuard": "1" } });
+  const j = await r.json();
+  toast(j.message);
+  last = ""; tick();
+}
+
+function paint(text) {
+  return text.split("\n").map((l) => {
+    const t = l.trimStart();
+    let c = "";
+    if (l.startsWith("+++") || l.startsWith("---") || /^(Files|Database|Outside|This session)/.test(l)) c = "t";
+    else if (l.startsWith("+") || t.startsWith("+ ")) c = "a";
+    else if (l.startsWith("-") || t.startsWith("- ") || t.startsWith("✗")) c = "d";
+    else if (l.startsWith("@@") || t.startsWith("~ ")) c = "h";
+    return c ? `<span class="${c}">${esc(l)}</span>` : esc(l) + "\n";
+  }).join("");
+}
+
+function render(st) {
+  $("#list").innerHTML = st.sessions.length ? st.sessions.map((s) => `
+    <button class="sess ${s.id === chosen ? "on" : ""}" data-id="${esc(s.id)}">
+      <div class="cmd">${esc(s.command)}</div>
+      <div class="sub">${s.live ? '<span class="dot"></span> running' : esc(s.status)} · ${esc(s.id.slice(4, 6) + "-" + s.id.slice(6, 8) + " " + s.id.slice(9, 11) + ":" + s.id.slice(11, 13))}
+        ${s.questions ? `<span class="badge">${s.questions} waiting</span>` : ""}</div>
+    </button>`).join("") : '<div class="empty">No sessions yet.<br>Start one with <code>sidguard run -- &lt;agent&gt;</code>.</div>';
+  document.querySelectorAll(".sess").forEach((b) => (b.onclick = () => { chosen = b.dataset.id; last = ""; tick(); }));
+
+  const d = st.session;
+  if (!d) { $("#detail").innerHTML = '<div class="empty">Pick a session.</div>'; return; }
+  const m = d.meta;
+  const open = d.questions.filter((q) => !q.answer && q.deadline >= d.now);
+  const sp = d.spend;
+  const canDecide = !d.live && m.status === "pending";
+  const pct = sp && sp.limit_usd ? Math.min(100, (100 * sp.usd) / sp.limit_usd) : 0;
+  const counts = (k) => d.events.filter((e) => e.kind === k).length;
+  const tabs = ["Timeline", ...d.panes.map((p) => p.title)];
+  if (!tabs.includes(tab)) tab = d.live ? "Timeline" : (d.panes[0]?.title || "Timeline");
+
+  $("#detail").innerHTML = `
+    <div class="top">
+      <h1>${esc(m.command.join(" "))}</h1>
+      <span class="status">${d.live ? '<span class="dot"></span> running now' : esc(d.status)} · started ${esc(m.started.slice(0, 19).replace("T", " "))}</span>
+      ${canDecide ? `<div class="actions"><button class="act danger" id="discard">Discard</button><button class="act primary" id="apply">Apply</button></div>` : ""}
+    </div>
+    ${open.length ? `<section><h2>Waiting for you</h2>${open.map((q) => `
+      <div class="q"><div class="what">${esc(q.on)}: ${esc(q.text)}</div>
+      <div class="btns"><button class="act" data-n="${q.n}" data-a="0">Deny</button><button class="act primary" data-n="${q.n}" data-a="1">Allow</button></div>
+      <div class="why">${esc(q.why)}</div>
+      <div class="left">Refused automatically in ${Math.max(0, q.deadline - d.now)} s if nobody answers</div></div>`).join("")}</section>` : ""}
+    <div class="grid">
+      <div class="card"><div class="k">AI spend</div><div class="v">${sp ? usd(sp.usd) : "–"}</div>
+        <div class="k">${sp ? `${sp.calls} calls${sp.limit_usd ? ` · limit ${usd(sp.limit_usd)}` : " · no limit"}${sp.unpriced_calls ? ` · ${sp.unpriced_calls} unpriced` : ""}` : "no AI service routed"}</div>
+        ${sp && sp.limit_usd ? `<div class="meter"><i class="${pct >= 80 ? "hot" : ""}" style="width:${pct}%"></i></div>` : ""}</div>
+      <div class="card"><div class="k">Held outside calls</div><div class="v">${d.held.filter((h) => h.status === "held").length}</div><div class="k">sent only if you apply</div></div>
+      <div class="card"><div class="k">Refused by rules</div><div class="v">${counts("deny")}</div><div class="k">${counts("ask")} question${counts("ask") === 1 ? "" : "s"} asked</div></div>
+      <div class="card"><div class="k">Recorded</div><div class="v">${d.events.length}</div><div class="k">${counts("sql")} SQL · ${counts("tool")} tool calls · ${d.hosts.length} hosts</div></div>
+    </div>
+    ${d.held.length ? `<section><h2>Outside calls</h2><table><tr><th>#</th><th>Service</th><th>Call</th><th>Status</th></tr>
+      ${d.held.map((h) => `<tr><td>${h.n}</td><td>${esc(h.service)}</td><td><div class="mono">${esc(h.method)} ${esc(h.url)}</div><div class="mono" style="color:var(--muted)">${esc(h.summary)}</div></td><td>${esc(h.status)}</td></tr>`).join("")}</table></section>` : ""}
+    <section>
+      <div class="tabs">${tabs.map((t) => `<button class="tab ${t === tab ? "on" : ""}" data-t="${esc(t)}">${esc(t)}</button>`).join("")}</div>
+      <pre id="pane">${tab === "Timeline"
+        ? (d.events.length ? d.events.slice().reverse().map((e) => `<div class="ev"><span>${time(e.at)}</span><span class="kind k-${esc(e.kind)}">${esc(e.kind)}</span><span>${esc(e.summary)}</span></div>`).join("") : "Nothing recorded yet.")
+        : paint(d.panes.find((p) => p.title === tab)?.text || "")}</pre>
+    </section>`;
+
+  document.querySelectorAll(".tab").forEach((b) => (b.onclick = () => { tab = b.dataset.t; last = ""; tick(); }));
+  document.querySelectorAll(".q button").forEach((b) => (b.onclick = () => post("/api/answer", { id: m.id, n: b.dataset.n, allow: b.dataset.a })));
+  const a = $("#apply"), x = $("#discard");
+  if (a) a.onclick = () => confirm("Apply this session? Database drafts are written and held calls are sent.") && post("/api/apply", { id: m.id });
+  if (x) x.onclick = () => confirm("Discard this session? Files are put back and drafts dropped.") && post("/api/discard", { id: m.id });
+}
+
+async function tick() {
+  try {
+    const q = new URLSearchParams({ t: token });
+    if (chosen) q.set("id", chosen);
+    const r = await fetch("/api/state?" + q);
+    const text = await r.text();
+    if (text === last) return;
+    last = text;
+    const st = JSON.parse(text);
+    if (!chosen && st.session) chosen = st.session.meta.id;
+    const pane = $("#pane"), keep = pane ? pane.scrollTop : 0;
+    render(st);
+    const p2 = $("#pane"); if (p2) p2.scrollTop = keep;
+  } catch (e) { /* the run may have ended; keep trying */ }
+}
+tick();
+setInterval(tick, 1500);
+</script>
+</body>
+</html>
