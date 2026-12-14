@@ -246,6 +246,6 @@ CI runs two end-to-end tests:
 
 ## Part of SidEra Labs
 
-SidGuard is made by [SidEra Labs](https://sidera-labs-hq.github.io/), alongside [SidFix](https://github.com/SidEra-Labs-HQ/sidfix) (plain-English fixes for error messages) and [SidWeave](https://github.com/FlashSpeedie/SidWeave) (a local model router that checks tool calls).
+SidGuard is made by [SidEra Labs](https://sidera-labs-hq.github.io/), alongside [SidCheck](https://github.com/SidEra-Labs-HQ/sidcheck) (can AI assistants use your website?), [SidFix](https://github.com/SidEra-Labs-HQ/sidfix) (plain-English fixes for error messages) and [SidWeave](https://github.com/FlashSpeedie/SidWeave) (a local model router that checks tool calls). More on the [SidGuard page](https://sidera-labs-hq.github.io/projects/sidguard/).
 
 MIT licensed.
